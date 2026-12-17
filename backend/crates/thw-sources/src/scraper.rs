@@ -300,6 +300,18 @@ fn default_bom_product_for_state(state: &StateCode) -> &'static str {
     }
 }
 
+fn state_wide_obs_html_path(state: &StateCode) -> &'static str {
+    match state {
+        StateCode::NSW | StateCode::ACT => "/nsw/observations/nswall.shtml",
+        StateCode::VIC => "/vic/observations/vicall.shtml",
+        StateCode::QLD => "/qld/observations/qldall.shtml",
+        StateCode::SA => "/sa/observations/saall.shtml",
+        StateCode::WA => "/wa/observations/waall.shtml",
+        StateCode::TAS => "/tas/observations/tasall.shtml",
+        StateCode::NT => "/nt/observations/ntall.shtml",
+    }
+}
+
 #[async_trait]
 impl WeatherSource for BomHtmlScraperSource {
     fn source_id(&self) -> &'static str {
@@ -348,6 +360,9 @@ impl WeatherSource for BomHtmlScraperSource {
             .collect();
 
         let mut combined = SourceOutput::empty();
+        let mut matched_node_ids: BTreeSet<String> = BTreeSet::new();
+        let mut allowed_products: BTreeSet<String> = BTreeSet::new();
+
         for product in products {
             let path = format!("/products/{product}/{product}.shtml");
             if !policy.allows(&ctx.user_agent, &path) {
@@ -358,6 +373,7 @@ impl WeatherSource for BomHtmlScraperSource {
                 );
                 continue;
             }
+            allowed_products.insert(product.clone());
 
             let url = format!("{}{}", self.base_url, path);
             let resp = match client.get(&url).send().await {
@@ -388,7 +404,71 @@ impl WeatherSource for BomHtmlScraperSource {
 
             let fetched_at = Utc::now();
             let mut parsed = parse_bom_obs_html(&html, nodes, fetched_at);
-            for (_, report) in &mut parsed.reports {
+            for (node_id, report) in &mut parsed.reports {
+                matched_node_ids.insert(node_id.clone());
+                if report.source_url.is_none() {
+                    report.source_url = Some(url.clone());
+                }
+            }
+            combined.reports.extend(parsed.reports);
+            combined.observations.extend(parsed.observations);
+        }
+
+        // Regional stations (such as Sunshine Coast Airport 94569, Beerburrum 95566, and
+        // Tewantin 94570 in QLD) appear on the state-wide `/{state}/observations/{state}all.shtml`
+        // table rather than the capital-city `ID*60901.shtml` page.
+        let mut fallback_paths: BTreeSet<&'static str> = BTreeSet::new();
+        for node in nodes {
+            if matched_node_ids.contains(&node.node_id) {
+                continue;
+            }
+            let prod = node
+                .bom_product_id
+                .as_deref()
+                .unwrap_or_else(|| default_bom_product_for_state(&node.state));
+            if allowed_products.contains(prod) {
+                fallback_paths.insert(state_wide_obs_html_path(&node.state));
+            }
+        }
+
+        for state_path in fallback_paths {
+            if !policy.allows(&ctx.user_agent, state_path) {
+                info!(
+                    source = self.source_id(),
+                    path = %state_path,
+                    "robots.txt disallows state-wide observations path; skipping"
+                );
+                continue;
+            }
+
+            let unmatched_nodes: Vec<MeshNode> = nodes
+                .iter()
+                .filter(|n| !matched_node_ids.contains(&n.node_id))
+                .cloned()
+                .collect();
+            if unmatched_nodes.is_empty() {
+                break;
+            }
+
+            let url = format!("{}{}", self.base_url, state_path);
+            let resp = match client.get(&url).send().await {
+                Ok(r) => r,
+                Err(err) => {
+                    warn!(source = self.source_id(), url = %url, error = %err, "state HTML fetch failed");
+                    continue;
+                }
+            };
+            if !resp.status().is_success() {
+                continue;
+            }
+            let Ok(html) = resp.text().await else {
+                continue;
+            };
+
+            let fetched_at = Utc::now();
+            let mut parsed = parse_bom_obs_html(&html, &unmatched_nodes, fetched_at);
+            for (node_id, report) in &mut parsed.reports {
+                matched_node_ids.insert(node_id.clone());
                 if report.source_url.is_none() {
                     report.source_url = Some(url.clone());
                 }
@@ -565,40 +645,42 @@ fn normalize_station_name(name: &str) -> String {
         .to_ascii_lowercase()
 }
 
-fn match_node_for_row<'a>(
+fn match_nodes_for_row<'a>(
     station_name: &str,
     row_hrefs: &[String],
     nodes: &'a [MeshNode],
-) -> Option<&'a MeshNode> {
+) -> Vec<&'a MeshNode> {
     let station_lower = station_name.trim().to_ascii_lowercase();
     let station_base = normalize_station_name(station_name);
+    let mut matched: Vec<&'a MeshNode> = Vec::new();
+    let mut matched_ids: BTreeSet<&'a str> = BTreeSet::new();
 
-    // 1. Match by BOM station ID embedded in anchor href (e.g. `IDN60901.94768.shtml`).
+    // 1. Match ALL nodes sharing the BOM station ID embedded in anchor href (e.g. `IDQ60901.94569.shtml`).
     for node in nodes {
         if let Some(station_id) = &node.bom_station_id {
-            if row_hrefs.iter().any(|href| href.contains(station_id)) {
-                return Some(node);
+            if row_hrefs.iter().any(|href| href.contains(station_id))
+                && matched_ids.insert(node.node_id.as_str())
+            {
+                matched.push(node);
             }
         }
     }
 
-    // 2. Exact case-insensitive match on full name.
-    if let Some(node) = nodes
-        .iter()
-        .find(|n| n.name.trim().to_ascii_lowercase() == station_lower)
-    {
-        return Some(node);
+    // 2. Exact case-insensitive match on full name or after stripping parenthetical qualifier.
+    for node in nodes {
+        let name_lower = node.name.trim().to_ascii_lowercase();
+        if (name_lower == station_lower || normalize_station_name(&node.name) == station_base)
+            && matched_ids.insert(node.node_id.as_str())
+        {
+            matched.push(node);
+        }
     }
 
-    // 3. Exact match after stripping parenthetical qualifier (e.g. "Sydney (Observatory Hill)").
-    if let Some(node) = nodes
-        .iter()
-        .find(|n| normalize_station_name(&n.name) == station_base)
-    {
-        return Some(node);
+    if !matched.is_empty() {
+        return matched;
     }
 
-    // 4. Fallback substring match when unambiguous.
+    // 3. Fallback substring match when unambiguous.
     let candidates: Vec<&MeshNode> = nodes
         .iter()
         .filter(|n| {
@@ -608,10 +690,10 @@ fn match_node_for_row<'a>(
         })
         .collect();
     if candidates.len() == 1 {
-        return Some(candidates[0]);
+        matched.push(candidates[0]);
     }
 
-    None
+    matched
 }
 
 /// Pure deterministic parser for BOM HTML observation summary tables
@@ -690,9 +772,10 @@ pub fn parse_bom_obs_html(
                 .filter_map(|a| a.value().attr("href").map(str::to_string))
                 .collect();
 
-            let Some(node) = match_node_for_row(&station_name, &row_hrefs, nodes) else {
+            let matched_nodes = match_nodes_for_row(&station_name, &row_hrefs, nodes);
+            if matched_nodes.is_empty() {
                 continue;
-            };
+            }
 
             let read_col = |idx_opt: Option<usize>| -> Option<f64> {
                 idx_opt
@@ -724,37 +807,39 @@ pub fn parse_bom_obs_html(
             };
             ensure_feels_like(&mut current);
 
-            let report = SourceReport {
-                source_id: "bom_html_scraper".to_string(),
-                display_name: "BOM HTML Scraper".to_string(),
-                kind: SourceKind::Observation,
-                fetched_at,
-                weight: 0.75,
-                current: current.clone(),
-                hourly: Vec::new(),
-                source_url: None,
-            };
+            for node in matched_nodes {
+                let report = SourceReport {
+                    source_id: "bom_html_scraper".to_string(),
+                    display_name: "BOM HTML Scraper".to_string(),
+                    kind: SourceKind::Observation,
+                    fetched_at,
+                    weight: 0.75,
+                    current: current.clone(),
+                    hourly: Vec::new(),
+                    source_url: None,
+                };
 
-            let obs = ObservationRecord {
-                node_id: node.node_id.clone(),
-                observed_at: fetched_at,
-                source_id: "bom_html_scraper".to_string(),
-                quality_rank: BOM_SCRAPER_QUALITY_RANK,
-                temp_c: current.temp_c,
-                feels_like_c: current.feels_like_c,
-                rain_mm_1h: current.rain_mm,
-                rained_bool: current.rain_mm.map(|r| r > 0.0),
-                wind_kmh: current.wind_kmh,
-                humidity_pct: current.humidity_pct,
-            };
+                let obs = ObservationRecord {
+                    node_id: node.node_id.clone(),
+                    observed_at: fetched_at,
+                    source_id: "bom_html_scraper".to_string(),
+                    quality_rank: BOM_SCRAPER_QUALITY_RANK,
+                    temp_c: current.temp_c,
+                    feels_like_c: current.feels_like_c,
+                    rain_mm_1h: current.rain_mm,
+                    rained_bool: current.rain_mm.map(|r| r > 0.0),
+                    wind_kmh: current.wind_kmh,
+                    humidity_pct: current.humidity_pct,
+                };
 
-            if let Some(&existing_idx) = seen_nodes.get(&node.node_id) {
-                output.reports[existing_idx] = (node.node_id.clone(), report);
-                output.observations[existing_idx] = obs;
-            } else {
-                seen_nodes.insert(node.node_id.clone(), output.reports.len());
-                output.reports.push((node.node_id.clone(), report));
-                output.observations.push(obs);
+                if let Some(&existing_idx) = seen_nodes.get(&node.node_id) {
+                    output.reports[existing_idx] = (node.node_id.clone(), report);
+                    output.observations[existing_idx] = obs;
+                } else {
+                    seen_nodes.insert(node.node_id.clone(), output.reports.len());
+                    output.reports.push((node.node_id.clone(), report));
+                    output.observations.push(obs);
+                }
             }
         }
     }

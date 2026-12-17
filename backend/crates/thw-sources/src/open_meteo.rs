@@ -11,6 +11,7 @@ use crate::{FetchContext, SourceError, SourceOutput, WeatherSource};
 
 pub const DEFAULT_OPEN_METEO_BASE_URL: &str = "https://api.open-meteo.com";
 pub const DEFAULT_OPEN_METEO_BATCH_SIZE: usize = 100;
+pub const DEFAULT_OPEN_METEO_FORECAST_DAYS: u8 = 8;
 
 const HOURLY_FIELDS: &str = "temperature_2m,apparent_temperature,precipitation_probability,precipitation,wind_speed_10m,relative_humidity_2m,shortwave_radiation";
 
@@ -161,12 +162,13 @@ impl OpenMeteoSource {
             .join(",");
 
         format!(
-            "{}/v1/forecast?latitude={}&longitude={}&hourly={}&models={}&timezone=UTC",
+            "{}/v1/forecast?latitude={}&longitude={}&hourly={}&models={}&forecast_days={}&timezone=UTC",
             self.base_url,
             lats,
             lons,
             HOURLY_FIELDS,
-            self.model.api_model()
+            self.model.api_model(),
+            DEFAULT_OPEN_METEO_FORECAST_DAYS
         )
     }
 }

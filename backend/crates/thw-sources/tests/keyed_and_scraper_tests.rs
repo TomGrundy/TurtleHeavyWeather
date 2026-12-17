@@ -596,3 +596,98 @@ Allow: /products/IDV60901/IDV60901.shtml$
         "/products/IDN60901/IDN60901.shtml"
     ));
 }
+
+#[tokio::test]
+async fn bom_html_scraper_emits_for_all_sibling_hubs_and_falls_back_to_qldall() {
+    let brisbane_only_html = r#"
+<table>
+  <thead>
+    <tr><th>Station</th><th>Temp °C</th><th>App Temp °C</th><th>Rel Hum %</th><th>Wind Spd km/h</th><th>Rain mm</th></tr>
+  </thead>
+  <tbody>
+    <tr><td><a href="/products/IDQ60901/IDQ60901.94576.shtml">Brisbane</a></td><td>27.0</td><td>28.0</td><td>60</td><td>15</td><td>0.0</td></tr>
+  </tbody>
+</table>
+"#;
+
+    let qldall_html = r#"
+<table>
+  <thead>
+    <tr><th>Station</th><th>Temp °C</th><th>App Temp °C</th><th>Rel Hum %</th><th>Wind Spd km/h</th><th>Rain mm</th></tr>
+  </thead>
+  <tbody>
+    <tr><td><a href="/products/IDQ60801/IDQ60801.94569.shtml">Sunshine Coast Airport</a></td><td>26.4</td><td>27.8</td><td>68</td><td>22</td><td>0.2</td></tr>
+    <tr><td><a href="/products/IDQ60801/IDQ60801.95566.shtml">Beerburrum Forest Station</a></td><td>28.1</td><td>29.4</td><td>63</td><td>13</td><td>0.0</td></tr>
+  </tbody>
+</table>
+"#;
+
+    let server = MockServer::start().await;
+    Mock::given(method("GET"))
+        .and(path("/robots.txt"))
+        .respond_with(ResponseTemplate::new(200).set_body_string("User-agent: *\nDisallow:\n"))
+        .expect(1)
+        .mount(&server)
+        .await;
+    Mock::given(method("GET"))
+        .and(path("/products/IDQ60901/IDQ60901.shtml"))
+        .respond_with(ResponseTemplate::new(200).set_body_string(brisbane_only_html))
+        .expect(1)
+        .mount(&server)
+        .await;
+    Mock::given(method("GET"))
+        .and(path("/qld/observations/qldall.shtml"))
+        .respond_with(ResponseTemplate::new(200).set_body_string(qldall_html))
+        .expect(1)
+        .mount(&server)
+        .await;
+
+    let mut caloundra = make_node(
+        "hub-caloundra",
+        "Caloundra (4551)",
+        StateCode::QLD,
+        -26.799,
+        153.133,
+        true,
+    );
+    caloundra.bom_product_id = Some("IDQ60901".to_string());
+    caloundra.bom_station_id = Some("94569".to_string());
+
+    let mut mooloolaba = make_node(
+        "hub-mooloolaba",
+        "Mooloolaba (4557)",
+        StateCode::QLD,
+        -26.682,
+        153.118,
+        true,
+    );
+    mooloolaba.bom_product_id = Some("IDQ60901".to_string());
+    mooloolaba.bom_station_id = Some("94569".to_string());
+
+    let mut beerwah = make_node(
+        "hub-beerwah",
+        "Beerwah (4519)",
+        StateCode::QLD,
+        -26.8573,
+        152.9552,
+        true,
+    );
+    beerwah.bom_product_id = Some("IDQ60901".to_string());
+    beerwah.bom_station_id = Some("95566".to_string());
+
+    let scraper = BomHtmlScraperSource::with_base_url(server.uri());
+    let out = scraper
+        .fetch_mesh(&[caloundra, mooloolaba, beerwah], &FetchContext::default())
+        .await
+        .unwrap();
+
+    assert_eq!(
+        out.reports.len(),
+        3,
+        "both sibling 94569 hubs and Beerwah 95566 must receive scraper reports"
+    );
+    let ids: Vec<&str> = out.reports.iter().map(|(id, _)| id.as_str()).collect();
+    assert!(ids.contains(&"hub-caloundra"));
+    assert!(ids.contains(&"hub-mooloolaba"));
+    assert!(ids.contains(&"hub-beerwah"));
+}

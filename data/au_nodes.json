@@ -132,6 +132,39 @@
     "is_major_hub": true
   },
   {
+    "node_id": "hub-caloundra",
+    "name": "Caloundra (4551)",
+    "state": "QLD",
+    "lat": -26.799,
+    "lon": 153.133,
+    "bom_station_id": "94569",
+    "bom_product_id": "IDQ60901",
+    "bom_forecast_product": "IDQ11295",
+    "is_major_hub": true
+  },
+  {
+    "node_id": "hub-beerwah",
+    "name": "Beerwah (4519)",
+    "state": "QLD",
+    "lat": -26.8573,
+    "lon": 152.9552,
+    "bom_station_id": "95566",
+    "bom_product_id": "IDQ60901",
+    "bom_forecast_product": "IDQ11295",
+    "is_major_hub": true
+  },
+  {
+    "node_id": "hub-bribie-island",
+    "name": "Bribie Island (4507)",
+    "state": "QLD",
+    "lat": -27.0544,
+    "lon": 153.1492,
+    "bom_station_id": "95566",
+    "bom_product_id": "IDQ60901",
+    "bom_forecast_product": "IDQ11295",
+    "is_major_hub": true
+  },
+  {
     "node_id": "hub-mooloolaba",
     "name": "Mooloolaba (4557)",
     "state": "QLD",
@@ -140,7 +173,7 @@
     "bom_station_id": "94569",
     "bom_product_id": "IDQ60901",
     "bom_forecast_product": "IDQ11295",
-    "is_major_hub": false
+    "is_major_hub": true
   },
   {
     "node_id": "hub-maroochydore",
@@ -149,6 +182,17 @@
     "lat": -26.65,
     "lon": 153.1,
     "bom_station_id": "94569",
+    "bom_product_id": "IDQ60901",
+    "bom_forecast_product": "IDQ11295",
+    "is_major_hub": true
+  },
+  {
+    "node_id": "hub-noosa-heads",
+    "name": "Noosa Heads (4567)",
+    "state": "QLD",
+    "lat": -26.3955,
+    "lon": 153.091,
+    "bom_station_id": "94570",
     "bom_product_id": "IDQ60901",
     "bom_forecast_product": "IDQ11295",
     "is_major_hub": true
@@ -382,7 +426,7 @@
     "bom_station_id": "94569",
     "bom_product_id": "IDQ60901",
     "bom_forecast_product": "IDQ11295",
-    "is_major_hub": false
+    "is_major_hub": true
   },
   {
     "node_id": "bom-041529",

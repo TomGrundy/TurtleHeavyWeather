@@ -22,6 +22,14 @@ AU_LAT_MIN, AU_LAT_MAX = -45.0, -9.0
 AU_LON_MIN, AU_LON_MAX = 112.0, 155.0
 VALID_STATES = {"NSW", "VIC", "QLD", "SA", "WA", "TAS", "NT", "ACT"}
 
+# Upstream Australian postcodes dataset coordinate fixes for localities that
+# were assigned out-of-state homonym coordinates (e.g. Diamond Head 4551 QLD in
+# Caloundra/Golden Beach vs Diamond Head NSW).
+COORD_OVERRIDES: dict[tuple[str, str, str], tuple[float, float]] = {
+    ("4551", "diamond head", "QLD"): (-26.8260, 153.1250),
+    ("4868", "tarrawarra", "QLD"): (-16.9680, 145.7360),
+}
+
 
 def haversine_km(lat1: float, lon1: float, lat2: float, lon2: float) -> float:
     r = 6371.0
@@ -47,32 +55,38 @@ def main() -> None:
     frontend_out_path = repo_root / "frontend" / "static" / "data" / "locations_index.json"
 
     nodes = json.loads(nodes_path.read_text(encoding="utf-8"))
-    raw_entries = json.loads(raw_path.read_text(encoding="utf-8"))
+    source_path = raw_path if raw_path.exists() else out_path
+    raw_entries = json.loads(source_path.read_text(encoding="utf-8"))
 
     seen: set[tuple[str, str, str]] = set()
     index: list[dict[str, object]] = []
 
     for row in raw_entries:
         postcode = str(row.get("postcode", "")).strip().zfill(4)
-        locality = title_case_suburb(str(row.get("locality", "")))
+        locality_raw = row.get("locality") if row.get("locality") is not None else row.get("suburb", "")
+        locality = title_case_suburb(str(locality_raw))
         state = str(row.get("state", "")).strip().upper()
         if not postcode or not locality or state not in VALID_STATES:
-            continue
-
-        lat_val = row.get("Lat_precise") or row.get("lat")
-        lon_val = row.get("Long_precise") or row.get("long")
-        try:
-            lat = float(lat_val)
-            lon = float(lon_val)
-        except (TypeError, ValueError):
-            continue
-
-        if not (AU_LAT_MIN <= lat <= AU_LAT_MAX and AU_LON_MIN <= lon <= AU_LON_MAX):
             continue
 
         key = (postcode, locality.lower(), state)
         if key in seen:
             continue
+
+        if key in COORD_OVERRIDES:
+            lat, lon = COORD_OVERRIDES[key]
+        else:
+            lat_val = row.get("Lat_precise") or row.get("lat")
+            lon_val = row.get("Long_precise") or row.get("long") or row.get("lon")
+            try:
+                lat = float(lat_val)
+                lon = float(lon_val)
+            except (TypeError, ValueError):
+                continue
+
+        if not (AU_LAT_MIN <= lat <= AU_LAT_MAX and AU_LON_MIN <= lon <= AU_LON_MAX):
+            continue
+
         seen.add(key)
 
         best_node = None

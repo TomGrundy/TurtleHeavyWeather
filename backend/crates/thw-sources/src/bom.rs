@@ -120,6 +120,14 @@ impl BomObsJsonSource {
     }
 }
 
+fn regional_obs_fallback_product(product_id: &str) -> Option<String> {
+    if product_id.len() == 8 && product_id.ends_with("60901") {
+        Some(format!("{}60801", &product_id[..3]))
+    } else {
+        None
+    }
+}
+
 #[derive(Debug, Deserialize)]
 struct BomObsEnvelope {
     observations: BomObsBody,
@@ -325,6 +333,7 @@ impl WeatherSource for BomObsJsonSource {
         let mut output = SourceOutput::empty();
         let mut attempted = 0usize;
         let mut last_err: Option<SourceError> = None;
+        let mut station_cache: HashMap<(String, String), Option<(String, String)>> = HashMap::new();
 
         for node in nodes {
             let (Some(product_id), Some(station_id)) = (
@@ -334,34 +343,69 @@ impl WeatherSource for BomObsJsonSource {
                 continue;
             };
             attempted += 1;
-            let url = self.station_url(product_id, station_id);
-            debug!(node_id = %node.node_id, %url, "fetching BOM obs JSON");
+            let cache_key = (product_id.to_string(), station_id.to_string());
 
-            let resp = match client.get(&url).send().await {
-                Ok(r) => r,
-                Err(e) => {
-                    warn!(node_id = %node.node_id, error = %e, "BOM obs JSON HTTP request failed");
-                    last_err = Some(SourceError::Http(e));
-                    continue;
+            let cached_payload = if let Some(existing) = station_cache.get(&cache_key) {
+                existing.clone()
+            } else {
+                let mut candidate_products = vec![product_id.to_string()];
+                if let Some(fallback_prod) = regional_obs_fallback_product(product_id) {
+                    candidate_products.push(fallback_prod);
                 }
+
+                let mut resolved: Option<(String, String)> = None;
+                for (idx, cand_prod) in candidate_products.iter().enumerate() {
+                    let url = self.station_url(cand_prod, station_id);
+                    debug!(node_id = %node.node_id, %url, "fetching BOM obs JSON");
+
+                    let resp = match client.get(&url).send().await {
+                        Ok(r) => r,
+                        Err(e) => {
+                            warn!(node_id = %node.node_id, error = %e, "BOM obs JSON HTTP request failed");
+                            last_err = Some(SourceError::Http(e));
+                            break;
+                        }
+                    };
+
+                    if resp.status() == reqwest::StatusCode::NOT_FOUND
+                        && idx + 1 < candidate_products.len()
+                    {
+                        debug!(
+                            node_id = %node.node_id,
+                            primary_product = %cand_prod,
+                            "BOM obs JSON returned 404 on capital product; retrying regional 60801 feed"
+                        );
+                        continue;
+                    }
+
+                    let resp = match resp.error_for_status() {
+                        Ok(r) => r,
+                        Err(e) => {
+                            warn!(node_id = %node.node_id, error = %e, "BOM obs JSON HTTP error status");
+                            last_err = Some(SourceError::Http(e));
+                            break;
+                        }
+                    };
+
+                    match resp.text().await {
+                        Ok(t) => {
+                            resolved = Some((t, url));
+                            break;
+                        }
+                        Err(e) => {
+                            warn!(node_id = %node.node_id, error = %e, "BOM obs JSON body read failed");
+                            last_err = Some(SourceError::Http(e));
+                            break;
+                        }
+                    }
+                }
+
+                station_cache.insert(cache_key, resolved.clone());
+                resolved
             };
 
-            let resp = match resp.error_for_status() {
-                Ok(r) => r,
-                Err(e) => {
-                    warn!(node_id = %node.node_id, error = %e, "BOM obs JSON HTTP error status");
-                    last_err = Some(SourceError::Http(e));
-                    continue;
-                }
-            };
-
-            let body = match resp.text().await {
-                Ok(t) => t,
-                Err(e) => {
-                    warn!(node_id = %node.node_id, error = %e, "BOM obs JSON body read failed");
-                    last_err = Some(SourceError::Http(e));
-                    continue;
-                }
+            let Some((body, url)) = cached_payload else {
+                continue;
             };
 
             match parse_obs_json(&body, node, fetched_at, Some(url)) {
@@ -507,21 +551,55 @@ fn normalize_place_name(raw: &str) -> String {
     s
 }
 
-fn area_matches_node(area_desc: &str, node: &MeshNode) -> Option<u8> {
+fn amoc_fallback_towns(node_norm: &str, state: &StateCode) -> &'static [&'static str] {
+    match (state, node_norm) {
+        (StateCode::QLD, "caloundra") => &["maroochydore", "caboolture"],
+        (StateCode::QLD, "mooloolaba" | "buderim" | "kawana waters" | "sunshine coast") => {
+            &["maroochydore", "caloundra", "noosa heads"]
+        }
+        (
+            StateCode::QLD,
+            "beerwah" | "landsborough" | "glass house mountains" | "beerburrum" | "maleny",
+        ) => &["caloundra", "nambour", "caboolture"],
+        (StateCode::QLD, "bribie island" | "sandstone point" | "caboolture") => {
+            &["bribie island", "caboolture", "redcliffe", "caloundra"]
+        }
+        (StateCode::QLD, "noosa heads" | "tewantin") => &["noosa heads", "noosa", "maroochydore"],
+        (
+            StateCode::VIC,
+            "mont albert north" | "cremorne" | "camberwell" | "hawthorn" | "doncaster"
+            | "healesville" | "parkville" | "werribee",
+        ) => &["melbourne", "scoresby", "geelong"],
+        (StateCode::NSW, "cremorne") => &["sydney"],
+        _ => &[],
+    }
+}
+
+fn area_matches_node(area_desc: &str, node: &MeshNode) -> Option<u16> {
     let area_raw = area_desc.trim().to_ascii_lowercase();
     let node_raw = node.name.trim().to_ascii_lowercase();
     if area_raw == node_raw {
-        return Some(3);
+        return Some(400);
     }
     let area_norm = normalize_place_name(area_desc);
     let node_norm = normalize_place_name(&node.name);
     if !area_norm.is_empty() && area_norm == node_norm {
-        return Some(2);
+        return Some(300);
     }
     if !area_norm.is_empty()
         && (node_norm.starts_with(&area_norm) || area_norm.starts_with(&node_norm))
     {
-        return Some(1);
+        return Some(200);
+    }
+    if !area_norm.is_empty() {
+        for (idx, fallback) in amoc_fallback_towns(&node_norm, &node.state)
+            .iter()
+            .enumerate()
+        {
+            if area_norm == *fallback {
+                return Some(100u16.saturating_sub(idx as u16));
+            }
+        }
     }
     None
 }
@@ -1139,53 +1217,74 @@ fn parse_bom_web_hourly(
     })
 }
 
+fn bom_web_search_candidates(node: &MeshNode) -> Vec<String> {
+    let primary = normalize_place_name(&node.name);
+    let mut terms = Vec::new();
+    if !primary.is_empty() {
+        terms.push(primary.clone());
+    } else if !node.name.trim().is_empty() {
+        terms.push(node.name.trim().to_string());
+    }
+
+    match (node.state.clone(), primary.as_str()) {
+        (StateCode::QLD, "sunshine coast") => {
+            terms.push("marcoola".to_string());
+            terms.push("maroochydore".to_string());
+        }
+        (StateCode::QLD, "gold coast") => {
+            terms.push("southport".to_string());
+        }
+        _ => {}
+    }
+
+    terms
+}
+
 async fn resolve_geohash(
     client: &Client,
     base_url: &str,
     node: &MeshNode,
     cache: &Arc<Mutex<HashMap<String, String>>>,
-) -> Result<String, SourceError> {
+) -> Result<Option<String>, SourceError> {
     if let Ok(guard) = cache.lock() {
         if let Some(geohash) = guard.get(&node.node_id) {
-            return Ok(geohash.clone());
+            return Ok(Some(geohash.clone()));
         }
     }
 
-    let query = normalize_place_name(&node.name);
-    let search_term = if query.is_empty() {
-        node.name.as_str()
-    } else {
-        query.as_str()
-    };
-
-    let resp = client
-        .get(format!("{base_url}/v1/locations"))
-        .query(&[("search", search_term)])
-        .send()
-        .await?
-        .error_for_status()?;
-
-    let body = resp.text().await?;
-    let parsed: BomWebLocationsResponse = serde_json::from_str(&body)
-        .map_err(|e| SourceError::Parse(format!("BOM web locations JSON parse error: {e}")))?;
-
     let expected_state = state_code_str(&node.state);
-    let entry = parsed
-        .data
-        .iter()
-        .find(|e| {
-            e.state
-                .as_deref()
-                .is_some_and(|s| s.eq_ignore_ascii_case(expected_state))
-        })
-        .or_else(|| parsed.data.first())
-        .ok_or_else(|| SourceError::Parse(format!("BOM web locations empty for {}", node.name)))?;
+    for search_term in bom_web_search_candidates(node) {
+        let resp = client
+            .get(format!("{base_url}/v1/locations"))
+            .query(&[("search", search_term.as_str())])
+            .send()
+            .await?
+            .error_for_status()?;
 
-    let geohash = entry.geohash.clone();
-    if let Ok(mut guard) = cache.lock() {
-        guard.insert(node.node_id.clone(), geohash.clone());
+        let body = resp.text().await?;
+        let parsed: BomWebLocationsResponse = serde_json::from_str(&body)
+            .map_err(|e| SourceError::Parse(format!("BOM web locations JSON parse error: {e}")))?;
+
+        let entry = parsed
+            .data
+            .iter()
+            .find(|e| {
+                e.state
+                    .as_deref()
+                    .is_some_and(|s| s.eq_ignore_ascii_case(expected_state))
+            })
+            .or_else(|| parsed.data.first());
+
+        if let Some(hit) = entry {
+            let geohash = hit.geohash.clone();
+            if let Ok(mut guard) = cache.lock() {
+                guard.insert(node.node_id.clone(), geohash.clone());
+            }
+            return Ok(Some(geohash));
+        }
     }
-    Ok(geohash)
+
+    Ok(None)
 }
 
 #[async_trait]
@@ -1207,8 +1306,13 @@ impl WeatherSource for BomWebApiSource {
             return true;
         }
         std::env::var("THW_ENABLE_BOM_WEB_API")
-            .map(|v| v == "1" || v.eq_ignore_ascii_case("true"))
-            .unwrap_or(false)
+            .map(|v| {
+                !matches!(
+                    v.trim().to_ascii_lowercase().as_str(),
+                    "0" | "false" | "no" | "off"
+                )
+            })
+            .unwrap_or(true)
     }
 
     async fn fetch_mesh(
@@ -1240,7 +1344,11 @@ impl WeatherSource for BomWebApiSource {
             let geohash = match resolve_geohash(&client, &self.base_url, node, &self.geohash_cache)
                 .await
             {
-                Ok(gh) => gh,
+                Ok(Some(gh)) => gh,
+                Ok(None) => {
+                    warn!(node_id = %node.node_id, name = %node.name, "BOM web API returned no matching location; skipping node");
+                    continue;
+                }
                 Err(e) => {
                     warn!(node_id = %node.node_id, error = %e, "BOM web API location lookup failed");
                     self.record_failure();

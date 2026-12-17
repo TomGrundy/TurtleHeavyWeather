@@ -202,3 +202,265 @@ fn parse_bom_obs_xml_extracts_apparent_temp_and_tier1_observation() {
     assert_eq!(out.observations[0].quality_rank, 1);
     assert_eq!(out.observations[0].rained_bool, Some(true));
 }
+
+#[tokio::test]
+async fn bom_obs_json_deduplicates_shared_station_and_falls_back_to_regional_60801() {
+    let server = MockServer::start().await;
+    let payload = serde_json::json!({
+        "observations": {
+            "data": [{
+                "aifstime_utc": "20261218010000",
+                "air_temp": 27.4,
+                "apparent_t": 29.1,
+                "rain_trace": "0.0",
+                "rel_hum": 68.0,
+                "wind_spd_kmh": 22.0,
+                "weather": "Mostly sunny"
+            }]
+        }
+    });
+
+    Mock::given(method("GET"))
+        .and(path("/fwo/IDQ60901/IDQ60901.94569.json"))
+        .respond_with(ResponseTemplate::new(404))
+        .expect(1)
+        .mount(&server)
+        .await;
+
+    Mock::given(method("GET"))
+        .and(path("/fwo/IDQ60801/IDQ60801.94569.json"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(payload))
+        .expect(1)
+        .mount(&server)
+        .await;
+
+    let caloundra = MeshNode {
+        node_id: "hub-caloundra".into(),
+        name: "Caloundra (4551)".into(),
+        state: StateCode::QLD,
+        lat: -26.799,
+        lon: 153.133,
+        bom_station_id: Some("94569".into()),
+        bom_product_id: Some("IDQ60901".into()),
+        bom_forecast_product: Some("IDQ11295".into()),
+        is_major_hub: true,
+    };
+    let mooloolaba = MeshNode {
+        node_id: "hub-mooloolaba".into(),
+        name: "Mooloolaba (4557)".into(),
+        state: StateCode::QLD,
+        lat: -26.682,
+        lon: 153.118,
+        bom_station_id: Some("94569".into()),
+        bom_product_id: Some("IDQ60901".into()),
+        bom_forecast_product: Some("IDQ11295".into()),
+        is_major_hub: true,
+    };
+
+    let source = BomObsJsonSource::with_base_url(server.uri());
+    let out = source
+        .fetch_mesh(&[caloundra, mooloolaba], &FetchContext::default())
+        .await
+        .expect("regional 60801 fallback and shared station cache should succeed");
+
+    assert_eq!(out.reports.len(), 2);
+    assert_eq!(out.observations.len(), 2);
+    assert_eq!(out.reports[0].0, "hub-caloundra");
+    assert_eq!(out.reports[1].0, "hub-mooloolaba");
+    assert_eq!(out.reports[0].1.current.temp_c, Some(27.4));
+}
+
+#[test]
+fn parse_amoc_xml_matches_caloundra_and_nearby_sunshine_coast_fallbacks() {
+    let xml = r#"<?xml version="1.0" encoding="UTF-8"?>
+<product>
+  <amoc><identifier>IDQ11295</identifier></amoc>
+  <forecast>
+    <area aac="QLD_PT021" description="Caloundra" type="location">
+      <forecast-period index="0" start-time-utc="2026-12-18T00:00:00Z">
+        <element type="air_temperature_maximum" units="Celsius">28</element>
+        <text type="precis">Possible shower.</text>
+        <text type="probability_of_precipitation">40%</text>
+      </forecast-period>
+    </area>
+    <area aac="QLD_PT022" description="Maroochydore" type="location">
+      <forecast-period index="0" start-time-utc="2026-12-18T00:00:00Z">
+        <element type="air_temperature_maximum" units="Celsius">29</element>
+        <text type="precis">Partly cloudy.</text>
+        <text type="probability_of_precipitation">25%</text>
+      </forecast-period>
+    </area>
+    <area aac="QLD_PT023" description="Caboolture" type="location">
+      <forecast-period index="0" start-time-utc="2026-12-18T00:00:00Z">
+        <element type="air_temperature_maximum" units="Celsius">30</element>
+        <text type="precis">Mostly sunny.</text>
+        <text type="probability_of_precipitation">20%</text>
+      </forecast-period>
+    </area>
+  </forecast>
+</product>"#;
+
+    let nodes = vec![
+        MeshNode {
+            node_id: "hub-caloundra".into(),
+            name: "Caloundra (4551)".into(),
+            state: StateCode::QLD,
+            lat: -26.799,
+            lon: 153.133,
+            bom_station_id: Some("94569".into()),
+            bom_product_id: Some("IDQ60901".into()),
+            bom_forecast_product: Some("IDQ11295".into()),
+            is_major_hub: true,
+        },
+        MeshNode {
+            node_id: "hub-beerwah".into(),
+            name: "Beerwah (4519)".into(),
+            state: StateCode::QLD,
+            lat: -26.8573,
+            lon: 152.9552,
+            bom_station_id: Some("95566".into()),
+            bom_product_id: Some("IDQ60901".into()),
+            bom_forecast_product: Some("IDQ11295".into()),
+            is_major_hub: true,
+        },
+        MeshNode {
+            node_id: "hub-mooloolaba".into(),
+            name: "Mooloolaba (4557)".into(),
+            state: StateCode::QLD,
+            lat: -26.682,
+            lon: 153.118,
+            bom_station_id: Some("94569".into()),
+            bom_product_id: Some("IDQ60901".into()),
+            bom_forecast_product: Some("IDQ11295".into()),
+            is_major_hub: true,
+        },
+        MeshNode {
+            node_id: "bom-040861".into(),
+            name: "Sunshine Coast".into(),
+            state: StateCode::QLD,
+            lat: -26.6033,
+            lon: 153.0911,
+            bom_station_id: Some("94569".into()),
+            bom_product_id: Some("IDQ60901".into()),
+            bom_forecast_product: Some("IDQ11295".into()),
+            is_major_hub: true,
+        },
+        MeshNode {
+            node_id: "hub-bribie-island".into(),
+            name: "Bribie Island (4507)".into(),
+            state: StateCode::QLD,
+            lat: -27.0544,
+            lon: 153.1492,
+            bom_station_id: Some("95566".into()),
+            bom_product_id: Some("IDQ60901".into()),
+            bom_forecast_product: Some("IDQ11295".into()),
+            is_major_hub: true,
+        },
+    ];
+
+    let fetched_at = Utc.with_ymd_and_hms(2026, 12, 18, 0, 0, 0).unwrap();
+    let parsed = parse_amoc_xml(xml, &nodes, fetched_at).unwrap();
+    assert_eq!(parsed.len(), 5, "all 5 Caloundra & nearby nodes must match");
+
+    let by_id: std::collections::HashMap<&str, _> =
+        parsed.iter().map(|(id, r)| (id.as_str(), r)).collect();
+    assert_eq!(by_id["hub-caloundra"].current.temp_c, Some(28.0));
+    assert_eq!(by_id["hub-beerwah"].current.temp_c, Some(28.0));
+    assert_eq!(by_id["hub-mooloolaba"].current.temp_c, Some(29.0));
+    assert_eq!(by_id["bom-040861"].current.temp_c, Some(29.0));
+    assert_eq!(by_id["hub-bribie-island"].current.temp_c, Some(30.0));
+}
+
+#[tokio::test]
+async fn bom_web_api_resolves_caloundra_and_regional_sunshine_coast_alias() {
+    let server = MockServer::start().await;
+
+    Mock::given(method("GET"))
+        .and(path("/v1/locations"))
+        .and(query_param("search", "caloundra"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+            "data": [{ "geohash": "r7hu4d", "state": "QLD" }]
+        })))
+        .expect(1)
+        .mount(&server)
+        .await;
+
+    Mock::given(method("GET"))
+        .and(path("/v1/locations"))
+        .and(query_param("search", "sunshine coast"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+            "data": []
+        })))
+        .expect(1)
+        .mount(&server)
+        .await;
+
+    Mock::given(method("GET"))
+        .and(path("/v1/locations"))
+        .and(query_param("search", "marcoola"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+            "data": [{ "geohash": "r7hu7k", "state": "QLD" }]
+        })))
+        .expect(1)
+        .mount(&server)
+        .await;
+
+    let hourly_body = serde_json::json!({
+        "data": [{
+            "time": "2026-12-18T01:00:00Z",
+            "temp": 27.5,
+            "temp_feels_like": 28.9,
+            "rain": { "chance": 30, "amount": { "min": 0.0, "max": 1.0 } },
+            "wind": { "speed_kilometre": 18.0 },
+            "relative_humidity": 66,
+            "short_text": "Partly cloudy"
+        }]
+    });
+
+    Mock::given(method("GET"))
+        .and(path("/v1/locations/r7hu4d/forecasts/hourly"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(hourly_body.clone()))
+        .expect(1)
+        .mount(&server)
+        .await;
+
+    Mock::given(method("GET"))
+        .and(path("/v1/locations/r7hu7k/forecasts/hourly"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(hourly_body))
+        .expect(1)
+        .mount(&server)
+        .await;
+
+    let nodes = vec![
+        MeshNode {
+            node_id: "hub-caloundra".into(),
+            name: "Caloundra (4551)".into(),
+            state: StateCode::QLD,
+            lat: -26.799,
+            lon: 153.133,
+            bom_station_id: Some("94569".into()),
+            bom_product_id: Some("IDQ60901".into()),
+            bom_forecast_product: Some("IDQ11295".into()),
+            is_major_hub: true,
+        },
+        MeshNode {
+            node_id: "bom-040861".into(),
+            name: "Sunshine Coast".into(),
+            state: StateCode::QLD,
+            lat: -26.6033,
+            lon: 153.0911,
+            bom_station_id: Some("94569".into()),
+            bom_product_id: Some("IDQ60901".into()),
+            bom_forecast_product: Some("IDQ11295".into()),
+            is_major_hub: true,
+        },
+    ];
+
+    let source = BomWebApiSource::with_base_url(server.uri());
+    let out = source
+        .fetch_mesh(&nodes, &FetchContext::default())
+        .await
+        .unwrap();
+    assert_eq!(out.reports.len(), 2);
+    assert!(!source.is_circuit_open());
+}

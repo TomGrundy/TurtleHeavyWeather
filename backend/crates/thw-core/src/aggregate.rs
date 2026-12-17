@@ -40,7 +40,7 @@ impl Default for AggregationConfig {
             source_weights,
             max_obs_age_hours: 4,
             max_forecast_age_hours: 18,
-            hourly_horizon_hours: 168,
+            hourly_horizon_hours: 192,
         }
     }
 }
@@ -461,5 +461,39 @@ mod tests {
             RainVerdict::Raining
         );
         assert!(bundle.current_best_estimate.rain.is_raining_now);
+    }
+
+    #[test]
+    fn retains_192_hourly_buckets_for_full_six_future_local_days() {
+        let now = truncate_to_hour(Utc::now());
+        let hourly: Vec<WeatherPoint> = (0..200)
+            .map(|h| WeatherPoint {
+                valid_at: now + Duration::hours(h),
+                temp_c: Some(20.0),
+                feels_like_c: Some(19.0),
+                feels_like_is_derived: false,
+                rain_prob_pct: Some(10.0),
+                rain_mm: Some(0.0),
+                wind_kmh: Some(10.0),
+                humidity_pct: Some(55.0),
+                solar_wm2: None,
+                summary: None,
+            })
+            .collect();
+        let reports = vec![SourceReport {
+            source_id: "open_meteo_ecmwf".into(),
+            display_name: "Open-Meteo ECMWF".into(),
+            kind: SourceKind::Forecast,
+            fetched_at: now,
+            weight: 1.15,
+            current: hourly[0].clone(),
+            hourly,
+            source_url: None,
+        }];
+
+        let bundle =
+            aggregate_node_bundle(&test_node(), &reports, now, &AggregationConfig::default())
+                .unwrap();
+        assert_eq!(bundle.hourly_best_estimate.len(), 192);
     }
 }

@@ -171,4 +171,64 @@ mod tests {
             assert!(!matches.is_empty(), "expected postcode {pc} in index");
         }
     }
+
+    #[test]
+    fn caloundra_and_nearby_sunshine_coast_areas_map_to_major_hubs_within_budget() {
+        let nodes_raw = include_str!("../../../../data/au_nodes.json");
+        let locs_raw = include_str!("../../../../data/locations_index.json");
+        let nodes: Vec<MeshNode> = serde_json::from_str(nodes_raw).unwrap();
+        let locs: Vec<LocationIndexEntry> = serde_json::from_str(locs_raw).unwrap();
+
+        let major_hubs: Vec<&MeshNode> = nodes.iter().filter(|n| n.is_major_hub).collect();
+        assert!(
+            major_hubs.len() <= 20,
+            "major hubs ({}) must fit within Tomorrow.io 20-hub per-run budget",
+            major_hubs.len()
+        );
+
+        let node_by_id: std::collections::HashMap<&str, &MeshNode> =
+            nodes.iter().map(|n| (n.node_id.as_str(), n)).collect();
+
+        // All Caloundra (4551) suburbs — including Diamond Head — must map to hub-caloundra.
+        let caloundra_locs: Vec<&LocationIndexEntry> =
+            locs.iter().filter(|l| l.postcode == "4551").collect();
+        assert!(caloundra_locs.len() >= 20);
+        for loc in &caloundra_locs {
+            assert_eq!(
+                loc.node_id, "hub-caloundra",
+                "expected {} (4551) to map to hub-caloundra, got {}",
+                loc.suburb, loc.node_id
+            );
+            assert!(
+                loc.distance_km < 10.0,
+                "expected {} (4551) to be within 10km of hub-caloundra, got {}km",
+                loc.suburb,
+                loc.distance_km
+            );
+        }
+
+        // Nearby Sunshine Coast, Hinterland, and northern Moreton Bay postcodes must all map
+        // to major hubs with BOM station/product metadata so every data source is collected.
+        for nearby_pc in [
+            "4551", "4575", "4557", "4556", "4558", "4550", "4519", "4518", "4517", "4552", "4507",
+            "4510", "4511", "4560", "4564", "4573", "4567", "4565",
+        ] {
+            let entries: Vec<&LocationIndexEntry> =
+                locs.iter().filter(|l| l.postcode == nearby_pc).collect();
+            assert!(!entries.is_empty(), "expected entries for {nearby_pc}");
+            for entry in entries {
+                let node = node_by_id
+                    .get(entry.node_id.as_str())
+                    .expect("mapped node_id must exist in au_nodes.json");
+                assert!(
+                    node.is_major_hub,
+                    "expected {} ({}) -> {} to be a major hub for Pirate Weather & Tomorrow.io",
+                    entry.suburb, entry.postcode, node.node_id
+                );
+                assert!(node.bom_station_id.is_some());
+                assert!(node.bom_product_id.is_some());
+                assert!(node.bom_forecast_product.is_some());
+            }
+        }
+    }
 }

@@ -45,6 +45,7 @@ jobs:
       - name: Run thw-collector (60-min sync, 7-day prune, regression, static JSON export)
         env:
           THW_USER_AGENT: ${{ secrets.THW_USER_AGENT }}
+          THW_ENABLE_BOM_WEB_API: ${{ secrets.THW_ENABLE_BOM_WEB_API || '1' }}
           THW_WEATHERAPI_KEY: ${{ secrets.THW_WEATHERAPI_KEY }}
           THW_PIRATEWEATHER_KEY: ${{ secrets.THW_PIRATEWEATHER_KEY }}
           THW_OWM_KEY: ${{ secrets.THW_OWM_KEY }}

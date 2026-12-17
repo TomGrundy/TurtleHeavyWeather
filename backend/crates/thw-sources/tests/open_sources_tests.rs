@@ -33,6 +33,7 @@ async fn open_meteo_batches_105_nodes_into_three_requests() {
     Mock::given(method("GET"))
         .and(path("/v1/forecast"))
         .and(query_param("models", "bom_access_global"))
+        .and(query_param("forecast_days", "8"))
         .and(query_param("timezone", "UTC"))
         .respond_with(move |req: &wiremock::Request| {
             let lats = req
