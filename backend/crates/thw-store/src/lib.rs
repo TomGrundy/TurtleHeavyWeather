@@ -443,6 +443,27 @@ impl WeatherStore {
         })
     }
 
+    /// Deletes forecast and aggregate snapshot rows whose `lead_hours` fall outside
+    /// `[min_lead_hours, max_lead_hours]` (e.g. `0..=72` used by regression scoring).
+    /// Call before [`Self::prune_older_than`] so `VACUUM` reclaims freed pages in one pass.
+    pub fn prune_outside_lead_window(
+        &mut self,
+        min_lead_hours: i64,
+        max_lead_hours: i64,
+    ) -> Result<(usize, usize), StoreError> {
+        let tx = self.conn.transaction()?;
+        let fc_deleted = tx.execute(
+            "DELETE FROM forecast_snapshots WHERE lead_hours < ?1 OR lead_hours > ?2",
+            params![min_lead_hours, max_lead_hours],
+        )?;
+        let agg_deleted = tx.execute(
+            "DELETE FROM aggregate_snapshots WHERE lead_hours < ?1 OR lead_hours > ?2",
+            params![min_lead_hours, max_lead_hours],
+        )?;
+        tx.commit()?;
+        Ok((fc_deleted, agg_deleted))
+    }
+
     /// Fetches the latest cached [`NodeWeatherBundle`] for `node_id`.
     pub fn fetch_latest_node_bundle(
         &self,

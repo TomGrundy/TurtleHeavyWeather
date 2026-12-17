@@ -232,6 +232,7 @@ pub async fn run_sync_cycle_with_sources(
     }
 
     let cutoff = now - Duration::days(retention_days);
+    let (lead_fc_pruned, lead_agg_pruned) = store.prune_outside_lead_window(0, 72)?;
     let prune = store.prune_older_than(cutoff)?;
 
     let window_since = now - Duration::days(i64::from(window_days));
@@ -254,8 +255,8 @@ pub async fn run_sync_cycle_with_sources(
         sources_succeeded,
         observations_stored: obs_count,
         bundles_generated: bundles.len(),
-        pruned_forecasts: prune.forecast_snapshots_deleted,
-        pruned_aggregates: prune.aggregate_snapshots_deleted,
+        pruned_forecasts: prune.forecast_snapshots_deleted + lead_fc_pruned,
+        pruned_aggregates: prune.aggregate_snapshots_deleted + lead_agg_pruned,
         pruned_observations: prune.observations_deleted,
         regression_rows: regression.metrics.len(),
     })
